@@ -391,10 +391,13 @@ class TestStockDataFetcherHelpers:
     """StockDataFetcher 辅助方法测试（不需要网络）"""
 
     def test_code_to_sina_sh(self):
-        assert StockDataFetcher._code_to_sina("sh600791") == "0.600791"
+        assert StockDataFetcher._code_to_sina("sh600791") == "sh600791"
 
     def test_code_to_sina_sz(self):
-        assert StockDataFetcher._code_to_sina("sz000001") == "1.000001"
+        assert StockDataFetcher._code_to_sina("sz000001") == "sz000001"
+
+    def test_code_to_sina_bj(self):
+        assert StockDataFetcher._code_to_sina("bj920092") == "bj920092"
 
     def test_code_to_eastmoney_sh(self):
         assert StockDataFetcher._code_to_eastmoney("sh600791") == "1.600791"
@@ -405,8 +408,17 @@ class TestStockDataFetcherHelpers:
     def test_code_to_eastmoney_hk(self):
         assert StockDataFetcher._code_to_eastmoney("hk00700") == "116.00700"
 
+    def test_code_to_eastmoney_bj(self):
+        assert StockDataFetcher._code_to_eastmoney("bj920092") == "0.920092"
+
     def test_code_to_sina_default(self):
-        assert StockDataFetcher._code_to_sina("600791") == "0.600791"
+        assert StockDataFetcher._code_to_sina("600791") == "sh600791"
+
+    def test_code_to_sina_default_sz(self):
+        assert StockDataFetcher._code_to_sina("000001") == "sz000001"
+
+    def test_code_to_sina_default_bj(self):
+        assert StockDataFetcher._code_to_sina("920092") == "bj920092"
 
     def test_parse_kline_rows_basic(self):
         klines = [
