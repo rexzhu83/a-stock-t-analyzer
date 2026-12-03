@@ -25,24 +25,36 @@ class StockDataFetcher:
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
     }
 
+    # 新浪行情接口必须带 Referer，否则返回空数据
+    SINA_HEADERS = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Referer": "https://finance.sina.com.cn",
+    }
+
     # ---- 辅助方法 ----
 
     @staticmethod
     def _code_to_sina(stock_code: str) -> str:
-        """将 stock_code 转换为新浪格式的代码（如 sh600791 -> 0.600791）"""
-        if stock_code.startswith("sh"):
-            return f"0.{stock_code[2:]}"
-        elif stock_code.startswith("sz"):
-            return f"1.{stock_code[2:]}"
-        else:
-            return f"0.{stock_code}"
+        """将 stock_code 转换为新浪格式（如 sh600345 / sz002987 / bj920092）"""
+        code = stock_code.lower()
+        if code.startswith(("sh", "sz", "bj")):
+            return code
+        # 纯 6 位数字时按代码段推断市场
+        if code.startswith("6"):
+            return f"sh{code}"
+        if code.startswith(("0", "3")):
+            return f"sz{code}"
+        return f"bj{code}"
 
     @staticmethod
     def _code_to_eastmoney(stock_code: str) -> str:
-        """将 stock_code 转换为东方财富 secid（如 sh600791 -> 1.600791）"""
+        """将 stock_code 转换为东方财富 secid（如 sh600345 -> 1.600345）"""
         if stock_code.startswith("sh"):
             return f"1.{stock_code[2:]}"
         elif stock_code.startswith("sz"):
+            return f"0.{stock_code[2:]}"
+        elif stock_code.startswith("bj"):
+            # 北交所在东财与深市同属 0 前缀
             return f"0.{stock_code[2:]}"
         elif stock_code.startswith("hk"):
             return f"116.{stock_code[2:]}"
@@ -57,7 +69,8 @@ class StockDataFetcher:
         try:
             code = StockDataFetcher._code_to_sina(stock_code)
             url = f"https://hq.sinajs.cn/list={code}"
-            r = requests.get(url, headers=StockDataFetcher.HEADERS, timeout=10)
+            r = requests.get(url, headers=StockDataFetcher.SINA_HEADERS, timeout=10)
+            r.encoding = "gbk"  # 新浪返回 GBK 编码，股票名需正确解码
 
             # 新浪接口可能返回空数据（失效/停牌/网络问题）
             data_str = r.text.split('"')[1]
@@ -258,36 +271,104 @@ class StockDataFetcher:
     def _get_kline_eastmoney(stock_code: str, start_date: str, end_date: str, limit: int) -> Optional[List[str]]:
         """
         [Primary] 东方财富 K线数据 API
-        返回原始 klines 列表（逗号分隔的字符串）
+        返回原始 klines 列表（逗号分隔的字符串），失败时重试 2 次
+        """
+        secid = StockDataFetcher._code_to_eastmoney(stock_code)
+        url = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+        params = {
+            "secid": secid,
+            "fields1": "f1,f2,f3,f4,f5,f6",
+            "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61",
+            "klt": "101",
+            "fqt": "1",
+            "beg": start_date,
+            "end": end_date,
+            "lmt": str(limit),
+        }
+
+        for attempt in range(2):
+            try:
+                r = requests.get(
+                    url, params=params, headers=StockDataFetcher.HEADERS, timeout=15
+                )
+                data = r.json()
+
+                if data.get("rc") != 0 or not data.get("data"):
+                    logger.warning("[EastMoney Kline] 返回无效数据: %s", stock_code)
+                    return None
+
+                return data["data"]["klines"]
+            except Exception as e:
+                logger.warning(
+                    "[EastMoney Kline] 获取K线失败 %s (第%d次): %s",
+                    stock_code, attempt + 1, e,
+                )
+                time.sleep(1)
+        return None
+
+    @staticmethod
+    def _get_kline_sina(stock_code: str, limit: int) -> Optional[List[str]]:
+        """
+        [Fallback] 新浪财经日K线 API
+        东财不可用时兜底，转换为与东财一致的 11 字段逗号分隔格式：
+        日期,开盘,收盘,最高,最低,成交量,成交额,振幅,涨跌幅,涨跌额,换手率
+        注：新浪不提供成交额/换手率，分别用成交量*均价估算与置 0。
         """
         try:
-            secid = StockDataFetcher._code_to_eastmoney(stock_code)
-
-            url = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+            symbol = StockDataFetcher._code_to_sina(stock_code)
+            url = "https://quotes.sina.cn/cn/api/jsonp_v2.php/var%20_/CN_MarketDataService.getKLineData"
             params = {
-                "secid": secid,
-                "fields1": "f1,f2,f3,f4,f5,f6",
-                "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61",
-                "klt": "101",
-                "fqt": "1",
-                "beg": start_date,
-                "end": end_date,
-                "lmt": str(limit),
+                "symbol": symbol,
+                "scale": "240",
+                "ma": "no",
+                "datalen": str(max(limit, 60)),
             }
-
             r = requests.get(
-                url, params=params, headers=StockDataFetcher.HEADERS, timeout=15
+                url, params=params, headers=StockDataFetcher.SINA_HEADERS, timeout=15
             )
-            data = r.json()
-
-            if data.get("rc") != 0 or not data.get("data"):
-                logger.warning("[EastMoney Kline] 返回无效数据: %s", stock_code)
+            text = r.text
+            start = text.find("[")
+            end = text.rfind("]")
+            if start < 0 or end < 0:
+                logger.warning("[Sina Kline] 返回数据格式异常: %s", stock_code)
+                return None
+            rows = json.loads(text[start : end + 1])
+            if not rows:
                 return None
 
-            return data["data"]["klines"]
+            klines = []
+            prev_close = None
+            for row in rows:
+                o, h, l, c = (
+                    float(row["open"]), float(row["high"]),
+                    float(row["low"]), float(row["close"]),
+                )
+                vol = int(float(row["volume"]))
+                base = prev_close if prev_close else o
+                chg = c - base
+                chg_pct = round(chg / base * 100, 2) if base else 0
+                amplitude = round((h - l) / base * 100, 2) if base else 0
+                amount = round(vol * (h + l + c) / 3, 2)  # 用均价估算成交额
+                klines.append(
+                    f"{row['day']},{o:.3f},{c:.3f},{h:.3f},{l:.3f},{vol},"
+                    f"{amount},{amplitude},{chg_pct},{chg:.3f},0"
+                )
+                prev_close = c
+            return klines
         except Exception as e:
-            logger.warning("[EastMoney Kline] 获取K线失败 %s: %s", stock_code, e)
+            logger.warning("[Sina Kline] 获取K线失败 %s: %s", stock_code, e)
             return None
+
+    @staticmethod
+    def _fetch_klines(stock_code: str, start_date: str, end_date: str, limit: int) -> Optional[List[str]]:
+        """东财优先，失败自动切新浪，保证 6 只持仓都能取到 K 线"""
+        klines = StockDataFetcher._get_kline_eastmoney(
+            stock_code, start_date, end_date, limit
+        )
+        if klines:
+            return klines
+        logger.info("东财K线失败，切换到新浪K线: %s", stock_code)
+        return StockDataFetcher._get_kline_sina(stock_code, limit)
 
     @staticmethod
     def _parse_kline_rows(klines: List[str], target_start: str = None, target_end: str = None) -> List[Dict]:
@@ -327,7 +408,7 @@ class StockDataFetcher:
             end_date = datetime.now().strftime("%Y%m%d")
             start_date = (datetime.now() - timedelta(days=days + 30)).strftime("%Y%m%d")
 
-            klines = StockDataFetcher._get_kline_eastmoney(
+            klines = StockDataFetcher._fetch_klines(
                 stock_code, start_date, end_date, days + 30
             )
 
@@ -371,7 +452,7 @@ class StockDataFetcher:
             # 计算需要拉取的最大天数
             total_days = (end_dt - start_dt).days + 60
 
-            klines = StockDataFetcher._get_kline_eastmoney(
+            klines = StockDataFetcher._fetch_klines(
                 stock_code, buffer_start, end_date_str, total_days
             )
 
